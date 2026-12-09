@@ -7,7 +7,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
-/** Lets Maya read the screen and tap / type / scroll in any app. */
+/** Lets Yastra read the screen and tap / type / scroll in any app. */
 class MayaAccessibilityService : AccessibilityService() {
     companion object {
         var instance: MayaAccessibilityService? = null
@@ -57,4 +57,5 @@ class MayaAccessibilityService : AccessibilityService() {
     fun back() = performGlobalAction(GLOBAL_ACTION_BACK)
     fun home() = performGlobalAction(GLOBAL_ACTION_HOME)
     fun recents() = performGlobalAction(GLOBAL_ACTION_RECENTS)
+    fun notifications() = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
 }

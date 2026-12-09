@@ -17,12 +17,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -57,7 +60,7 @@ private val Accent = Color(0xFF2DD4BF)
 private val Warm = Color(0xFFF59E0B)
 private val Dim = Color(0xFF8B98A8)
 
-data class Msg(val fromUser: Boolean, val text: String)
+data class Msg(val fromUser: Boolean, val text: String, val tools: List<String> = emptyList())
 
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
@@ -66,7 +69,12 @@ class MainActivity : ComponentActivity() {
         tts = TextToSpeech(this) {}
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Card)) {
-                MayaApp { text, lang -> tts?.let { it.language = if (lang == "bn") Locale("bn", "BD") else Locale.US; it.speak(text.take(500), TextToSpeech.QUEUE_FLUSH, null, "m") } }
+                YastraApp { text, lang ->
+                    tts?.let {
+                        it.language = if (lang == "bn") Locale("bn", "BD") else Locale.US
+                        it.speak(text.take(500), TextToSpeech.QUEUE_FLUSH, null, "y")
+                    }
+                }
             }
         }
     }
@@ -74,14 +82,15 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MayaApp(speak: (String, String) -> Unit) {
+fun YastraApp(speak: (String, String) -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     val mem = remember { MemoryStore(ctx) }
     var memVer by remember { mutableIntStateOf(0) }
     var tab by remember { mutableIntStateOf(0) }
     var lang by remember { mutableStateOf(prefs.lang) }
-    val msgs = remember { mutableStateListOf(Msg(false, "আমি Maya. মাইক চাপো আর বলো — যেমন \"WhatsApp খোলো\" বা \"Open YouTube\".")) }
+    var activeModel by remember { mutableStateOf(prefs.model) }
+    val msgs = remember { mutableStateListOf(Msg(false, "আমি Yastra. মাইক চাপো আর বলো — যেমন \"YouTube খোলো\", \"টর্চ জ্বালাও\", বা \"সকাল ৭টায় এলার্ম দাও\".")) }
     var busy by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -92,13 +101,12 @@ fun MayaApp(speak: (String, String) -> Unit) {
         msgs.add(Msg(true, if (img != null) "📷 $text" else text)); busy = true
         val hist = msgs.dropLast(1).map { (if (it.fromUser) "user" else "model") to it.text }
         scope.launch {
-            val reply = withContext(Dispatchers.IO) {
-                (if (img == null) runCatching { Brain.local(ctx, text) }.getOrNull() else null)
-                    ?: Brain.ai(prefs, mem, text.ifBlank { "এই ছবিতে কি আছে? What is in this picture?" }, img, hist)
+            val res = withContext(Dispatchers.IO) {
+                Brain.ai(ctx, prefs, mem, text.ifBlank { "এই ছবিতে কি আছে? What is in this picture?" }, img, hist)
             }
             memVer++
-            msgs.add(Msg(false, reply)); busy = false
-            speak(reply, if (reply.any { it in '\u0980'..'\u09FF' }) "bn" else "en")
+            msgs.add(Msg(false, res.reply, res.toolLogs)); busy = false
+            speak(res.reply, if (res.reply.any { it in '\u0980'..'\u09FF' }) "bn" else "en")
             listState.animateScrollToItem(msgs.size - 1)
         }
     }
@@ -108,10 +116,13 @@ fun MayaApp(speak: (String, String) -> Unit) {
     }
     val camLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp -> if (bmp != null) run(input.also { input = "" }, bmp) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
-    LaunchedEffect(Unit) { permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA, Manifest.permission.CALL_PHONE)) }
+    LaunchedEffect(Unit) {
+        permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA, Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS))
+    }
 
     fun listen() {
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang == "bn") "bn-BD" else "en-US")
             .putExtra(RecognizerIntent.EXTRA_PROMPT, if (lang == "bn") "বলো…" else "Speak…")
         runCatching { micLauncher.launch(i) }.onFailure { msgs.add(Msg(false, "এই ফোনে Voice input নেই।")) }
@@ -119,7 +130,7 @@ fun MayaApp(speak: (String, String) -> Unit) {
 
     Scaffold(containerColor = Bg, bottomBar = {
         NavigationBar(containerColor = Card) {
-            listOf(Icons.Default.Mic to "Maya", Icons.Default.Hub to "Memory", Icons.Default.Settings to "Settings").forEachIndexed { i, (ic, l) ->
+            listOf(Icons.Default.Mic to "Yastra", Icons.Default.Hub to "Memory", Icons.Default.Settings to "Settings").forEachIndexed { i, (ic, l) ->
                 NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(ic, l) }, label = { Text(l) })
             }
         }
@@ -128,30 +139,47 @@ fun MayaApp(speak: (String, String) -> Unit) {
             when (tab) {
                 0 -> Column(Modifier.fillMaxSize().padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("maya", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        Text(" · command", fontSize = 22.sp, color = Dim)
-                        Spacer(Modifier.weight(1f))
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("yastra", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                Text(" · voice", fontSize = 20.sp, color = Dim)
+                            }
+                            Text(activeModel, fontSize = 11.sp, color = Accent, modifier = Modifier.clickable { tab = 2 })
+                        }
                         FilterChip(lang == "bn", { lang = "bn"; prefs.lang = "bn" }, { Text("বাংলা") })
                         Spacer(Modifier.width(6.dp))
                         FilterChip(lang == "en", { lang = "en"; prefs.lang = "en" }, { Text("EN") })
                     }
                     LazyColumn(Modifier.weight(1f).padding(vertical = 12.dp), state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(msgs) { m ->
-                            Box(Modifier.fillMaxWidth(), contentAlignment = if (m.fromUser) Alignment.CenterEnd else Alignment.CenterStart) {
-                                Text(m.text, color = Color.White, modifier = Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp))
-                                    .background(if (m.fromUser) Color(0xFF134E4A) else Card).padding(12.dp))
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = if (m.fromUser) Alignment.End else Alignment.Start) {
+                                if (m.tools.isNotEmpty()) {
+                                    Text(
+                                        m.tools.joinToString(" · ") { "⚡ $it" },
+                                        color = Accent, fontSize = 11.sp,
+                                        modifier = Modifier.padding(bottom = 3.dp, start = 4.dp)
+                                    )
+                                }
+                                Text(
+                                    m.text, color = Color.White,
+                                    modifier = Modifier.widthIn(max = 310.dp).clip(RoundedCornerShape(16.dp))
+                                        .background(if (m.fromUser) Color(0xFF134E4A) else Card).padding(12.dp)
+                                )
                             }
                         }
-                        if (busy) item { Text("Maya ভাবছে…", color = Dim) }
+                        if (busy) item { Text("Yastra ভাবছে…", color = Dim) }
                     }
-                    Row(Modifier.padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Open YouTube", "টর্চ জ্বালাও", "Read screen", "আমার নাম তুফায়েল").forEach {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Open YouTube", "টর্চ জ্বালাও", "ভলিউম বাড়াও", "Read screen", "সকাল ৭টায় এলার্ম দাও").forEach {
                             AssistChip(onClick = { run(it) }, label = { Text(it, fontSize = 12.sp) })
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(input, { input = it }, Modifier.weight(1f), placeholder = { Text(if (lang == "bn") "লেখো বা বলো…" else "Type or speak…") },
-                            singleLine = true, shape = RoundedCornerShape(24.dp))
+                        OutlinedTextField(
+                            input, { input = it }, Modifier.weight(1f),
+                            placeholder = { Text(if (lang == "bn") "লেখো বা বলো…" else "Type or speak…") },
+                            singleLine = true, shape = RoundedCornerShape(24.dp)
+                        )
                         IconButton({ camLauncher.launch(null) }) { Icon(Icons.Default.CameraAlt, "camera", tint = Dim) }
                         IconButton({ run(input.also { input = "" }) }) { Icon(Icons.Default.Send, "send", tint = Accent) }
                     }
@@ -159,7 +187,7 @@ fun MayaApp(speak: (String, String) -> Unit) {
                     Orb(busy) { listen() }
                 }
                 1 -> MemoryGraph(mem, memVer) { memVer++ }
-                else -> SettingsTab(prefs)
+                else -> SettingsTab(prefs) { activeModel = it }
             }
         }
     }
@@ -188,7 +216,7 @@ fun MemoryGraph(mem: MemoryStore, ver: Int, changed: () -> Unit) {
     var newLabel by remember { mutableStateOf("") }
     val types = listOf("person", "preference", "plan", "project", "device")
     Column(Modifier.fillMaxSize()) {
-        Text("Maya Memory · ${mem.nodes.size} nodes", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
+        Text("Yastra Memory · ${mem.nodes.size} nodes", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
         Text("পিঞ্চ করে জুম, টেনে সরাও, নোডে ট্যাপ করো", color = Dim, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp))
         var size by remember { mutableStateOf(Offset(1f, 1f)) }
         fun pos(n: MemNode): Offset {
@@ -250,16 +278,37 @@ fun MemoryGraph(mem: MemoryStore, ver: Int, changed: () -> Unit) {
 }
 
 @Composable
-fun SettingsTab(prefs: Prefs) {
+fun SettingsTab(prefs: Prefs, onModelChanged: (String) -> Unit) {
     val ctx = LocalContext.current
     var key by remember { mutableStateOf(prefs.apiKey) }
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Settings", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("Gemini API Key (ফ্রি: aistudio.google.com/apikey)", color = Dim)
-        OutlinedTextField(key, { key = it; prefs.apiKey = it }, Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation())
-        Button({ ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }, Modifier.fillMaxWidth()) {
-            Text("Phone Control চালু করো (Accessibility → Maya Control)")
+    var model by remember { mutableStateOf(prefs.model) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Yastra Settings", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Gemini API Key (ফ্রি: aistudio.google.com/apikey)", color = Dim, fontSize = 13.sp)
+        OutlinedTextField(key, { key = it; prefs.apiKey = it }, Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation(), placeholder = { Text("AIza...") })
+
+        Text("AI Model (যেকোনো সময় বদলাতে পারবে)", color = Color.White, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Prefs.PRESET_MODELS.forEach { (label, id) ->
+                FilterChip(
+                    selected = model == id,
+                    onClick = { model = id; prefs.model = id; onModelChanged(id) },
+                    label = { Text(label) }
+                )
+            }
         }
-        Text("Accessibility চালু থাকলে Maya যেকোনো অ্যাপে ট্যাপ, স্ক্রল, টাইপ আর স্ক্রিন পড়তে পারে। Key শুধু এই ফোনেই থাকে।", color = Dim, fontSize = 13.sp)
+        OutlinedTextField(
+            value = model,
+            onValueChange = { model = it; prefs.model = it; onModelChanged(prefs.model) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Custom Model ID") },
+            placeholder = { Text("gemini-3.1-flash-lite") }
+        )
+
+        Button({ ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }, Modifier.fillMaxWidth()) {
+            Text("Phone Control চালু করো (Accessibility → Yastra Control)")
+        }
+        Text("Yastra Control চালু থাকলে ভয়েস কমান্ড দিয়ে যেকোনো অ্যাপ খোলা, কল/WhatsApp/SMS, এলার্ম, ভলিউম, টর্চ, আর স্ক্রিনে ট্যাপ/টাইপ/স্ক্রল সব করা যাবে।", color = Dim, fontSize = 13.sp)
     }
 }
